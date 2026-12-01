@@ -13,7 +13,9 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const SAFETY_NODES = 50_000_000;
 const PASS1_NODES = 10_000_000;
 const PASS2_NODES = 100_000_000;
+const PASS2_SLOTS = 2;
 const PASS3_NODES = 300_000_000;
+const PASS4_NODES = 100_000_000;
 const TOTAL_IMPROVE_NODES = 700_000_000;
 
 initTables();
@@ -52,18 +54,23 @@ for (const id of ids) {
   } catch { /* keep the safety solution */ }
 }
 
-// Pass 2: the remaining budget goes to the longest solutions first, longest first, in id order on ties.
-// Capped so a deep third pass still fits in the total budget.
+// Pass 2: medium slots for the longest solutions first. Two slots only: the third
+// longest cube's 100M slot historically buys nothing, and its budget funds pass 4.
+const bigSlot = new Set();
 const order = [...ids].sort((a, b) => best.get(b).length - best.get(a).length || (a < b ? -1 : 1));
+let p2count = 0;
 for (const id of order) {
-  if (spent >= TOTAL_IMPROVE_NODES - PASS3_NODES) break;
+  if (p2count >= PASS2_SLOTS) break;
+  if (spent >= TOTAL_IMPROVE_NODES - PASS3_NODES - PASS4_NODES) break;
   try {
     const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
     const cur = best.get(id);
     if (cur.length === 0) continue;
-    const budget = Math.min(PASS2_NODES, TOTAL_IMPROVE_NODES - PASS3_NODES - spent);
+    const budget = Math.min(PASS2_NODES, TOTAL_IMPROVE_NODES - PASS3_NODES - PASS4_NODES - spent);
     const r = solveAxes(facelets, { maxLength: cur.length - 1, nodesPerAxis: Math.floor(budget / 3), first: false });
     spent += r.nodes;
+    bigSlot.add(id);
+    p2count++;
     if (r.moves !== null) best.set(id, r.moves);
   } catch { /* keep the current best */ }
 }
@@ -72,17 +79,39 @@ for (const id of order) {
 // occasionally find far shorter solutions (a 15-move answer turned up at this depth).
 const order3 = [...ids].sort((a, b) => best.get(b).length - best.get(a).length || (a < b ? -1 : 1));
 for (const id of order3) {
+  if (spent >= TOTAL_IMPROVE_NODES - PASS4_NODES) break;
+  try {
+    const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
+    const cur = best.get(id);
+    if (cur.length === 0) continue;
+    const budget = Math.min(PASS3_NODES, TOTAL_IMPROVE_NODES - PASS4_NODES - spent);
+    const r = solveAxes(facelets, { maxLength: cur.length - 1, nodesPerAxis: Math.floor(budget / 3), first: false });
+    spent += r.nodes;
+    bigSlot.add(id);
+    if (r.moves !== null) best.set(id, r.moves);
+  } catch { /* keep the current best */ }
+  break; // only the single worst cube gets the deep slot
+}
+
+// Pass 4 (spread): one medium slot for the longest cube that has not had a large
+// slot yet, so the budget also reaches a longest cube the earlier passes skipped.
+// Ties go to the later id, which spreads the search over a different cube than the
+// longest-first order already covered.
+const order4 = [...ids]
+  .filter((id) => !bigSlot.has(id))
+  .sort((a, b) => best.get(b).length - best.get(a).length || (a < b ? 1 : -1));
+for (const id of order4) {
   if (spent >= TOTAL_IMPROVE_NODES) break;
   try {
     const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
     const cur = best.get(id);
     if (cur.length === 0) continue;
-    const budget = Math.min(PASS3_NODES, TOTAL_IMPROVE_NODES - spent);
+    const budget = Math.min(PASS4_NODES, TOTAL_IMPROVE_NODES - spent);
     const r = solveAxes(facelets, { maxLength: cur.length - 1, nodesPerAxis: Math.floor(budget / 3), first: false });
     spent += r.nodes;
     if (r.moves !== null) best.set(id, r.moves);
   } catch { /* keep the current best */ }
-  break; // only the single worst cube gets the deep slot
+  break; // only one spread slot
 }
 
 for (const id of ids) writeOut(id, best.get(id));
